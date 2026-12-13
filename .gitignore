@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+data/
+models/*.pkl
+models/*.h5
+models/*.keras
+models/*.joblib
+.ipynb_checkpoints/
+.streamlit/secrets.toml
+.DS_Store
