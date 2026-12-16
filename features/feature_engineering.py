@@ -6,13 +6,16 @@ import pandas as pd
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-INPUT_FILE = ROOT_DIR / "data" / "historical" / "historical_weather.csv"
+INPUT_FILE = ROOT_DIR / "data" / "historical" / "historical_weather_enriched.csv"
 OUTPUT_DIR = ROOT_DIR / "data" / "processed"
+TARGET_DIR = OUTPUT_DIR / "targets"
 
 TARGET_COLUMNS = [
     "temperature",
     "humidity",
     "precipitation",
+    "rain_probability",
+    "uv_index",
     "wind_speed",
     "wind_direction"
 ]
@@ -24,6 +27,8 @@ ROLLING_COLUMNS = [
     "wind_speed",
     "pressure"
 ]
+
+ROLLING_WINDOWS = [3, 6, 24]
 
 
 def load_historical_data():
@@ -41,6 +46,25 @@ def load_historical_data():
 
     if not (time_gaps == pd.Timedelta(hours=1)).all():
         raise ValueError("Dataset contains missing or irregular hourly timestamps.")
+
+    required_columns = [
+        "temperature",
+        "humidity",
+        "precipitation",
+        "rain_probability",
+        "uv_index",
+        "wind_speed",
+        "wind_direction",
+        "pressure"
+    ]
+
+    missing_columns = [
+        column for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(f"Missing required columns: {missing_columns}")
 
     return df
 
@@ -70,7 +94,7 @@ def create_time_features(df):
 
 def create_rolling_features(df):
     for column in ROLLING_COLUMNS:
-        for window in [3, 6, 24]:
+        for window in ROLLING_WINDOWS:
             df[f"{column}_rolling_mean_{window}h"] = (
                 df[column].rolling(window=window, min_periods=window).mean()
             )
@@ -96,26 +120,51 @@ def build_features():
     df = create_rolling_features(df)
     df = create_future_targets(df)
 
-    df = df.dropna().reset_index(drop=True)
+    rolling_feature_columns = [
+        f"{column}_rolling_{stat}_{window}h"
+        for column in ROLLING_COLUMNS
+        for window in ROLLING_WINDOWS
+        for stat in ["mean", "std"]
+    ]
+
+    df = df.dropna(
+        subset=rolling_feature_columns
+    ).reset_index(drop=True)
 
     df["city"] = "Karachi"
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    TARGET_DIR.mkdir(parents=True, exist_ok=True)
 
-    output_file = OUTPUT_DIR / "training_dataset.csv"
-    df.to_csv(output_file, index=False)
+    shared_file = OUTPUT_DIR / "training_dataset.csv"
+    df.to_csv(shared_file, index=False)
 
     print("\n========== AGENTWEATHER FEATURE ENGINEERING ==========")
     print("Feature engineering completed successfully.")
-    print("Records:", len(df))
+    print("Shared dataset records:", len(df))
     print("Columns:", len(df.columns))
-    print("Saved to:", output_file)
-    print("\nTarget columns:")
+    print("Saved to:", shared_file)
+
+    print("\nTARGET-SPECIFIC TRAINING DATASETS")
 
     for column in TARGET_COLUMNS:
-        print(f"target_{column}_24h")
+        target_column = f"target_{column}_24h"
 
-    print("\nMissing values:", int(df.isnull().sum().sum()))
+        target_df = df.dropna(
+            subset=[target_column]
+        ).reset_index(drop=True)
+
+        output_file = TARGET_DIR / f"training_{column}.csv"
+        target_df.to_csv(output_file, index=False)
+
+        print(
+            f"{column}: {len(target_df)} records | "
+            f"saved to {output_file}"
+        )
+
+    print("\nShared dataset missing values:")
+    print(df.isnull().sum()[df.isnull().sum() > 0].to_string())
+
     print("\nFirst five records:")
     print(df.head().to_string(index=False))
 

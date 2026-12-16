@@ -7,6 +7,7 @@ models/*.pkl
 models/*.h5
 models/*.keras
 models/*.joblib
+/models/trained/*.joblib
 .ipynb_checkpoints/
 .streamlit/secrets.toml
 .DS_Store
