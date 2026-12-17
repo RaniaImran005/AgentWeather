@@ -1,13 +1,15 @@
+
 .venv/
 __pycache__/
 *.pyc
 .env
 data/
+models/trained/
 models/*.pkl
 models/*.h5
 models/*.keras
 models/*.joblib
-/models/trained/*.joblib
+reports/
 .ipynb_checkpoints/
 .streamlit/secrets.toml
 .DS_Store
