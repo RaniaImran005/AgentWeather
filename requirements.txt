@@ -12,3 +12,5 @@ plotly
 statsmodels
 joblib
 pydantic
+tensorflow
+shap
