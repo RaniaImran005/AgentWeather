@@ -14,3 +14,5 @@ joblib
 pydantic
 tensorflow
 shap
+hopsworks==5.2.5
+confluent-kafka
