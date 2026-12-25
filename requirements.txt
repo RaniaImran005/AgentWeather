@@ -16,3 +16,6 @@ tensorflow
 shap
 hopsworks==5.2.5
 confluent-kafka
+langgraph
+langchain-groq
+groqscipy

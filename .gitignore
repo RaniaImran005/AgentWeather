@@ -13,3 +13,5 @@ reports/
 .ipynb_checkpoints/
 .streamlit/secrets.toml
 .DS_Store
+logs/
+monitoring/forecast_ledger.csv
