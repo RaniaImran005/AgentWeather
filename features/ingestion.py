@@ -72,7 +72,10 @@ def fetch_openweather():
     return observation
 
 
+
 def fetch_aqicn():
+    from math import radians, sin, cos, sqrt, atan2
+
     if not AQICN_API_TOKEN:
         raise ValueError("AQICN_API_TOKEN is missing from .env")
 
@@ -81,9 +84,7 @@ def fetch_aqicn():
         f"{LATITUDE};{LONGITUDE}/"
     )
 
-    params = {
-        "token": AQICN_API_TOKEN
-    }
+    params = {"token": AQICN_API_TOKEN}
 
     response = requests.get(url, params=params, timeout=TIMEOUT)
     response.raise_for_status()
@@ -94,16 +95,73 @@ def fetch_aqicn():
         raise ValueError(f"AQICN API error: {data.get('data')}")
 
     station = data["data"]
+    city = station.get("city", {})
 
-    result = {
-        "station": station.get("city", {}).get("name"),
+    station_name = city.get("name", "Unknown station")
+    station_geo = city.get("geo")
+
+    if not station_geo or len(station_geo) < 2:
+        return {
+            "station": station_name,
+            "aqi": None,
+            "observation_time": station.get("time", {}).get("iso"),
+            "pollutants": {},
+            "source": "WAQI/AQICN",
+            "location_valid": False,
+            "distance_km": None,
+            "message": "Station coordinates unavailable. AQI rejected."
+        }
+
+    station_lat = float(station_geo[0])
+    station_lon = float(station_geo[1])
+
+    lat1 = radians(float(LATITUDE))
+    lon1 = radians(float(LONGITUDE))
+    lat2 = radians(station_lat)
+    lon2 = radians(station_lon)
+
+    delta_lat = lat2 - lat1
+    delta_lon = lon2 - lon1
+
+    a = (
+        sin(delta_lat / 2) ** 2
+        + cos(lat1) * cos(lat2) * sin(delta_lon / 2) ** 2
+    )
+
+    distance_km = 6371 * 2 * atan2(
+        sqrt(a),
+        sqrt(1 - a)
+    )
+
+    max_distance_km = 30
+
+    if distance_km > max_distance_km:
+        return {
+            "station": station_name,
+            "aqi": None,
+            "observation_time": station.get("time", {}).get("iso"),
+            "pollutants": {},
+            "source": "WAQI/AQICN",
+            "location_valid": False,
+            "distance_km": round(distance_km, 2),
+            "message": (
+                f"Station is {distance_km:.1f} km away from Karachi. "
+                "AQI rejected because it is outside the allowed "
+                f"{max_distance_km} km radius."
+            )
+        }
+
+    return {
+        "station": station_name,
         "aqi": station.get("aqi"),
         "observation_time": station.get("time", {}).get("iso"),
         "pollutants": station.get("iaqi", {}),
-        "source": "AQICN"
+        "source": "WAQI/AQICN",
+        "location_valid": True,
+        "distance_km": round(distance_km, 2),
+        "message": "Station location verified."
     }
 
-    return result
 
 
 def fetch_openmeteo():
