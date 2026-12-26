@@ -1,10 +1,10 @@
-
 import os
 import json
 import requests
 import pandas as pd
 from pathlib import Path
 from datetime import datetime, timezone
+from math import radians, sin, cos, sqrt, atan2
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -34,6 +34,17 @@ def save_json(data, filename):
     return path
 
 
+def get_json(url, params):
+    """GET a JSON response. Errors never include the URL, which carries the API key."""
+    try:
+        response = requests.get(url, params=params, timeout=TIMEOUT)
+    except requests.RequestException as error:
+        raise ValueError(f"Network error ({type(error).__name__})") from None
+    if not response.ok:
+        raise ValueError(f"API returned HTTP {response.status_code}")
+    return response.json()
+
+
 def fetch_openweather():
     if not OPENWEATHER_API_KEY:
         raise ValueError("OPENWEATHER_API_KEY is missing from .env")
@@ -47,10 +58,7 @@ def fetch_openweather():
         "units": "metric"
     }
 
-    response = requests.get(url, params=params, timeout=TIMEOUT)
-    response.raise_for_status()
-
-    data = response.json()
+    data = get_json(url, params)
     save_json(data, "openweather_current.json")
 
     observation = {
@@ -73,94 +81,106 @@ def fetch_openweather():
 
 
 
-def fetch_aqicn():
-    from math import radians, sin, cos, sqrt, atan2
+# Karachi stations listed on aqicn.org, then whatever WAQI thinks is nearest.
+WAQI_FEEDS = ["A401143", "A471613", f"geo:{LATITUDE};{LONGITUDE}"]
+MAX_DISTANCE_KM = 30
+MAX_AGE_HOURS = 6
 
-    if not AQICN_API_TOKEN:
-        raise ValueError("AQICN_API_TOKEN is missing from .env")
 
-    url = (
-        f"https://api.waqi.info/feed/geo:"
-        f"{LATITUDE};{LONGITUDE}/"
-    )
+def distance_from_city(lat, lon):
+    a = (sin(radians(lat - LATITUDE) / 2) ** 2
+         + cos(radians(LATITUDE)) * cos(radians(lat)) * sin(radians(lon - LONGITUDE) / 2) ** 2)
+    return 6371 * 2 * atan2(sqrt(a), sqrt(1 - a))
 
-    params = {"token": AQICN_API_TOKEN}
 
-    response = requests.get(url, params=params, timeout=TIMEOUT)
-    response.raise_for_status()
+def us_aqi_from_pm25(concentration):
+    """US EPA AQI for PM2.5. Applied to an hourly value, so it is an approximation."""
+    c = int(concentration * 10) / 10
+    for c_low, c_high, i_low, i_high in [
+        (0.0, 9.0, 0, 50), (9.1, 35.4, 51, 100), (35.5, 55.4, 101, 150),
+        (55.5, 125.4, 151, 200), (125.5, 225.4, 201, 300), (225.5, 325.4, 301, 500)
+    ]:
+        if c <= c_high:
+            return round((i_high - i_low) / (c_high - c_low) * (c - c_low) + i_low)
+    return 500
 
-    data = response.json()
 
+def read_waqi_station(feed):
+    """Return a verified reading from one WAQI feed, or raise with the reason."""
+    data = get_json(f"https://api.waqi.info/feed/{feed}/", {"token": AQICN_API_TOKEN})
     if data.get("status") != "ok":
-        raise ValueError(f"AQICN API error: {data.get('data')}")
+        raise ValueError(str(data.get("data")))
 
     station = data["data"]
     city = station.get("city", {})
+    geo = city.get("geo") or []
+    if len(geo) < 2:
+        raise ValueError("station has no coordinates")
 
-    station_name = city.get("name", "Unknown station")
-    station_geo = city.get("geo")
+    distance = distance_from_city(float(geo[0]), float(geo[1]))
+    if distance > MAX_DISTANCE_KM:
+        raise ValueError(f"station is {distance:.0f} km away")
 
-    if not station_geo or len(station_geo) < 2:
-        return {
-            "station": station_name,
-            "aqi": None,
-            "observation_time": station.get("time", {}).get("iso"),
-            "pollutants": {},
-            "source": "WAQI/AQICN",
-            "location_valid": False,
-            "distance_km": None,
-            "message": "Station coordinates unavailable. AQI rejected."
-        }
-
-    station_lat = float(station_geo[0])
-    station_lon = float(station_geo[1])
-
-    lat1 = radians(float(LATITUDE))
-    lon1 = radians(float(LONGITUDE))
-    lat2 = radians(station_lat)
-    lon2 = radians(station_lon)
-
-    delta_lat = lat2 - lat1
-    delta_lon = lon2 - lon1
-
-    a = (
-        sin(delta_lat / 2) ** 2
-        + cos(lat1) * cos(lat2) * sin(delta_lon / 2) ** 2
-    )
-
-    distance_km = 6371 * 2 * atan2(
-        sqrt(a),
-        sqrt(1 - a)
-    )
-
-    max_distance_km = 30
-
-    if distance_km > max_distance_km:
-        return {
-            "station": station_name,
-            "aqi": None,
-            "observation_time": station.get("time", {}).get("iso"),
-            "pollutants": {},
-            "source": "WAQI/AQICN",
-            "location_valid": False,
-            "distance_km": round(distance_km, 2),
-            "message": (
-                f"Station is {distance_km:.1f} km away from Karachi. "
-                "AQI rejected because it is outside the allowed "
-                f"{max_distance_km} km radius."
-            )
-        }
+    observed = station.get("time", {}).get("iso")
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(str(observed).replace("Z", "+00:00"))
+    if age.total_seconds() > MAX_AGE_HOURS * 3600:
+        raise ValueError(f"reading is older than {MAX_AGE_HOURS} hours ({observed})")
 
     return {
-        "station": station_name,
-        "aqi": station.get("aqi"),
-        "observation_time": station.get("time", {}).get("iso"),
+        "station": city.get("name", "Unknown station"),
+        "aqi": float(station.get("aqi")),   # "-" means no data and raises here
+        "observation_time": observed,
         "pollutants": station.get("iaqi", {}),
-        "source": "WAQI/AQICN",
+        "source": "WAQI/AQICN station",
         "location_valid": True,
-        "distance_km": round(distance_km, 2),
-        "message": "Station location verified."
+        "distance_km": round(distance, 2),
+        "message": "Station location and reading time verified."
     }
+
+
+def read_openweather_air():
+    """Modelled air quality for Karachi's coordinates, used when no station works."""
+    if not OPENWEATHER_API_KEY:
+        raise ValueError("OPENWEATHER_API_KEY is missing from .env")
+
+    data = get_json(
+        "https://api.openweathermap.org/data/2.5/air_pollution",
+        {"lat": LATITUDE, "lon": LONGITUDE, "appid": OPENWEATHER_API_KEY}
+    )
+    item = data["list"][0]
+
+    return {
+        "station": "Karachi city coordinates",
+        "aqi": us_aqi_from_pm25(item["components"]["pm2_5"]),
+        "observation_time": datetime.fromtimestamp(item["dt"], timezone.utc).isoformat(),
+        "pollutants": item["components"],
+        "source": "OpenWeather model estimate",
+        "location_valid": True,
+        "distance_km": None,
+        "message": "Estimated from modelled PM2.5, not measured by a station."
+    }
+
+
+def fetch_aqicn():
+    problems = []
+
+    if AQICN_API_TOKEN:
+        for feed in WAQI_FEEDS:
+            try:
+                return read_waqi_station(feed)
+            except (ValueError, KeyError, TypeError) as error:
+                problems.append(f"{feed}: {error}")
+    else:
+        problems.append("AQICN_API_TOKEN is missing from .env")
+
+    try:
+        result = read_openweather_air()
+    except (ValueError, KeyError, TypeError, IndexError) as error:
+        problems.append(f"OpenWeather: {error}")
+        raise ValueError("No air-quality source worked. " + "; ".join(problems)) from None
+
+    result["message"] += " Station problems: " + "; ".join(problems)
+    return result
 
 
 
@@ -186,10 +206,7 @@ def fetch_openmeteo():
         "wind_speed_unit": "ms"
     }
 
-    response = requests.get(url, params=params, timeout=TIMEOUT)
-    response.raise_for_status()
-
-    data = response.json()
+    data = get_json(url, params)
     save_json(data, "openmeteo_forecast.json")
 
     hourly = data["hourly"]

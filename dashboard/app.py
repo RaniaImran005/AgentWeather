@@ -301,17 +301,17 @@ def air_card(data):
             bars = "".join(f'<i style="background:{c};{"outline:3px solid #46315F;" if i == active else ""}"></i>'
                            for i, c in enumerate(colors))
             html_block(f'<div class="tile {css}"><b>{fmt(aqi)} · {label}</b></div><div class="scale">{bars}</div>'
-                       '<div class="note">Checked against a station within 30 km of Karachi.</div>')
+                       f'<div class="note">Source: {html.escape(str(details.get("source", "Unknown")))}</div>')
         else:
-            html_block('<div class="tile lilac"><b>Not available</b>No verified station within 30 km of Karachi, '
-                       'so no number is shown.</div>')
+            html_block('<div class="tile lilac"><b>Not available</b>No air-quality source returned a reading. '
+                       'Press Refresh to try again.</div>')
         with st.expander("Station details"):
             st.write(f"Returned station: {details.get('station', 'Not supplied')}")
             st.write(f"Observed: {details.get('observation_time', 'Not supplied')}")
             distance = safe_number(details.get("distance_km"))
             if distance is not None:
                 st.write(f"Distance: {distance:,.1f} km")
-            st.caption("Source: World Air Quality Index (WAQI/AQICN)")
+            st.caption(details.get("message", ""))
 
 
 def plan_card(forecast):
@@ -512,4 +512,4 @@ elif page == "Model health":
     model_page()
 
 html_block('<p class="note" style="text-align:center;margin-top:18px">Forecasts are model estimates, not official '
-           'meteorological forecasts.<br>AQI: World Air Quality Index (WAQI/AQICN).</p>')
+           'meteorological forecasts.<br>AQI: World Air Quality Index (WAQI/AQICN) or OpenWeather.</p>')
