@@ -6,6 +6,7 @@ and it replaces the current model only if it beats it on the same data.
 
 Run from the project root:  python -m models.train
 Quicker trial without LSTM: python -m models.train --skip-lstm
+Read from Hopsworks:        python -m models.train --feature-store
 """
 import sys
 import warnings
@@ -99,7 +100,11 @@ def evaluate(model, data, target, split):
 def main():
     use_lstm = "--skip-lstm" not in sys.argv
     warnings.filterwarnings("ignore", module="statsmodels")
-    data = pd.read_csv(DATA_FILE, parse_dates=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
+    if "--feature-store" in sys.argv:
+        from features.hopsworks_store import read_training_data
+        data = read_training_data()
+    else:
+        data = pd.read_csv(DATA_FILE, parse_dates=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
     features = [c for c in data.select_dtypes("number").columns
                 if not c.startswith("target_") and c != "rain_probability"]
     MODEL_DIR.mkdir(parents=True, exist_ok=True)

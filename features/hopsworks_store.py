@@ -1,116 +1,133 @@
-
+"""Hopsworks Feature Store and Model Registry for AgentWeather."""
+import hashlib
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import hopsworks
 import pandas as pd
 from dotenv import load_dotenv
 
+ROOT = Path(__file__).resolve().parents[1]
+TRAINING_FILE = ROOT / "data" / "processed" / "training_dataset.csv"
+WEATHER_FILE = ROOT / "data" / "historical" / "historical_weather_enriched.csv"
+AIR_FILE = ROOT / "data" / "historical" / "air_quality.csv"
+MODEL_DIR = ROOT / "models" / "trained"
 
-FEATURE_GROUP_NAME = "karachi_weather_features"
-FEATURE_GROUP_VERSION = 1
-DATASET_PATH = Path("data/processed/training_dataset.csv")
+FEATURES = ("karachi_features", "Model inputs and 24-hour-ahead targets, one row per hour.")
+OBSERVATIONS = ("karachi_observations", "Raw hourly weather and air quality for Karachi.")
 
 
 def connect_to_hopsworks():
-    load_dotenv(override=True)
-
+    load_dotenv(ROOT / ".env", override=False)
     project_name = os.getenv("HOPSWORKS_PROJECT_NAME")
     api_key = os.getenv("HOPSWORKS_API_KEY")
-
     if not project_name:
         raise ValueError("HOPSWORKS_PROJECT_NAME is missing from .env")
-
     if not api_key:
         raise ValueError("HOPSWORKS_API_KEY is missing from .env")
-
-    return hopsworks.login(
-        project=project_name,
-        api_key_value=api_key,
-        engine="python"
-    )
+    return hopsworks.login(project=project_name, api_key_value=api_key, engine="python")
 
 
-def get_feature_store():
+# ------------------------------------------------------------ feature store
+def prepare(frame):
+    """Same types on every insert, one row per city and hour."""
+    df = frame.drop(columns=["source"], errors="ignore").copy()
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df["city"] = "Karachi"
+    numbers = [c for c in df.columns if c not in ("timestamp", "city")]
+    df[numbers] = df[numbers].apply(pd.to_numeric, errors="coerce").astype("float64")
+    return df.drop_duplicates(["city", "timestamp"], keep="last").sort_values("timestamp")
+
+
+def only_new(feature_group, df):
+    """Drop hours that are already stored.
+
+    Updating a stored row crashes the Hopsworks job (Hudi cannot compare the
+    timestamps), so the pipeline only ever adds rows.
+    """
+    if feature_group.id is None:                     # group not created yet
+        return df
+    stored = pd.to_datetime(feature_group.select(["timestamp"]).read()["timestamp"])
+    if stored.dt.tz is not None:
+        stored = stored.dt.tz_convert("UTC").dt.tz_localize(None)
+    return df[~df["timestamp"].isin(stored)]
+
+
+def insert_rows(project, frame, group):
+    """Add the rows that are not stored yet. Returns how many were added."""
+    name, description = group
+    feature_group = project.get_feature_store().get_or_create_feature_group(
+        name=name, version=1, description=description + " Times are Asia/Karachi.",
+        primary_key=["city", "timestamp"], event_time="timestamp",
+        online_enabled=False, time_travel_format="HUDI")
+    df = only_new(feature_group, prepare(frame))
+    if df.empty:
+        return 0
+    # skip_offsets: do not replay the rows left behind by an earlier failed job
+    feature_group.insert(df, write_options={"wait_for_job": True, "skip_offsets": True})
+    return len(df)
+
+
+def upload_history():
+    """Upload the backfilled features and raw observations."""
+    features = pd.read_csv(TRAINING_FILE)
+    raw = pd.read_csv(WEATHER_FILE).merge(pd.read_csv(AIR_FILE), on="timestamp", how="left")
     project = connect_to_hopsworks()
-    return project.get_feature_store()
+    insert_rows(project, raw, OBSERVATIONS)
+    insert_rows(project, features, FEATURES)
+    return len(raw), len(features)
 
 
-def prepare_weather_features(data_path=DATASET_PATH):
-    if not Path(data_path).exists():
-        raise FileNotFoundError(f"Dataset not found: {data_path}")
-
-    df = pd.read_csv(data_path)
-
-    required_columns = {"timestamp", "city", "source"}
-
-    missing_columns = required_columns.difference(df.columns)
-
-    if missing_columns:
-        raise ValueError(f"Missing required columns: {sorted(missing_columns)}")
-
-    if df["source"].isna().any():
-        raise ValueError("Source column contains missing values")
-
-    allowed_sources = {"Open-Meteo Historical Weather API"}
-
-    if not set(df["source"].unique()).issubset(allowed_sources):
-        raise ValueError("Unexpected data source detected. Upload cancelled.")
-
-    if df["city"].isna().any() or df["timestamp"].isna().any():
-        raise ValueError("City or timestamp contains missing values")
-
-    df["timestamp"] = pd.to_datetime(df["timestamp"], errors="raise")
-
-    if df.duplicated(subset=["city", "timestamp"]).any():
-        raise ValueError("Duplicate city and timestamp combinations detected")
-
-    target_columns = [
-        column for column in df.columns
-        if column.startswith("target_")
-    ]
-
-    feature_df = df.drop(
-        columns=target_columns + ["source"]
-    )
-
-    if any("aqi" in column.lower() for column in feature_df.columns):
-        raise ValueError("AQI data detected. Upload cancelled.")
-
-    if any(column.startswith("target_") for column in feature_df.columns):
-        raise ValueError("Target leakage detected")
-
-    feature_df = feature_df.sort_values(
-        ["city", "timestamp"]
-    ).reset_index(drop=True)
-
-    return feature_df
+def read_training_data():
+    store = connect_to_hopsworks().get_feature_store()
+    df = store.get_feature_group(FEATURES[0], version=1).read()
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    if df["timestamp"].dt.tz is not None:                # stored clock time is Karachi time
+        df["timestamp"] = df["timestamp"].dt.tz_convert("UTC").dt.tz_localize(None)
+    return df.sort_values("timestamp").reset_index(drop=True)
 
 
-def create_weather_feature_group(feature_store):
-    return feature_store.get_or_create_feature_group(
-        name=FEATURE_GROUP_NAME,
-        version=FEATURE_GROUP_VERSION,
-        description=(
-            "Historical hourly Karachi weather features from "
-            "Open-Meteo. Timestamps represent Asia/Karachi local time. "
-            "Future forecasting targets are excluded."
-        ),
-        primary_key=["city"],
-        event_time="timestamp",
-        online_enabled=False,
-        time_travel_format="HUDI"
-    )
+# ------------------------------------------------------------ model registry
+def latest_model(registry, name):
+    try:
+        versions = registry.get_models(name)
+    except Exception as error:          # raised when the name is not registered yet
+        print(f"  {name}: not found in the registry ({type(error).__name__})")
+        return None
+    return max(versions, key=lambda m: m.version) if versions else None
 
 
-def upload_weather_features():
-    feature_df = prepare_weather_features()
-    feature_store = get_feature_store()
-    feature_group = create_weather_feature_group(feature_store)
+def file_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
-    feature_group.insert(
-        feature_df,
-        write_options={"wait_for_job": True}
-    )
 
-    return len(feature_df)
+def publish_model(registry, target, path, metrics):
+    """Upload a new version, unless this exact file is already the latest one."""
+    name, marker = f"karachi_{target}", f"file={file_hash(path)}"
+    current = latest_model(registry, name)
+    if current is not None and marker in (current.description or ""):
+        return "unchanged"
+    model = registry.python.create_model(
+        name, metrics={k: v for k, v in metrics.items() if v == v},     # drop NaN
+        description=f"Forecasts {target} 24 hours ahead. {marker}")
+    with tempfile.TemporaryDirectory() as folder:
+        shutil.copy(path, Path(folder) / path.name)
+        model.save(folder)
+    return "uploaded"
+
+
+def download_models(targets):
+    """Fetch the latest version of each model, for GitHub Actions and deployment."""
+    registry = connect_to_hopsworks().get_model_registry()
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    fetched = []
+    for target in targets:
+        model = latest_model(registry, f"karachi_{target}")
+        if model is None:
+            continue
+        folder = Path(model.download())
+        shutil.copy(folder / f"{target}_best.joblib", MODEL_DIR / f"{target}_best.joblib")
+        fetched.append(target)
+    return fetched

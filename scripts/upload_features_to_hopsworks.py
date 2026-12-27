@@ -1,9 +1,9 @@
-from features.hopsworks_store import upload_weather_features
+from features.hopsworks_store import upload_history
 
 
 def main():
-    uploaded_rows = upload_weather_features()
-    print(f"Successfully uploaded {uploaded_rows} weather feature rows to Hopsworks.")
+    observations, features = upload_history()
+    print(f"Uploaded {observations} raw observation rows and {features} feature rows.")
 
 
 if __name__ == "__main__":

@@ -120,16 +120,15 @@ def create_future_targets(df):
     return df
 
 
-def build_features():
-    df = load_historical_data()
+def make_features(df, forecasts):
+    """Turn hourly weather and air quality into model inputs and targets.
 
-    df = create_time_features(df)
+    Used for the full history and by the hourly pipeline for recent days.
+    """
+    df = create_time_features(df.copy())
     df = create_rolling_features(df)
     df = add_derived_features(df)
-
-    if not DAY_AHEAD_FILE.exists():
-        raise FileNotFoundError("Run scripts.backfill_matched_weather first.")
-    df = add_forecast_inputs(df, pd.read_csv(DAY_AHEAD_FILE))
+    df = add_forecast_inputs(df, forecasts)
     df = create_future_targets(df)
 
     derived_columns = [
@@ -146,6 +145,13 @@ def build_features():
     ).reset_index(drop=True)
 
     df["city"] = "Karachi"
+    return df
+
+
+def build_features():
+    if not DAY_AHEAD_FILE.exists():
+        raise FileNotFoundError("Run scripts.backfill_matched_weather first.")
+    df = make_features(load_historical_data(), pd.read_csv(DAY_AHEAD_FILE))
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     TARGET_DIR.mkdir(parents=True, exist_ok=True)

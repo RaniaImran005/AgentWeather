@@ -29,10 +29,10 @@ NAMES = {**COLUMN_MAPPING, "precipitation_probability": "rain_probability"}
 API_NAMES = {ours: theirs for theirs, ours in NAMES.items()}
 
 
-def download(url, variables, now):
-    """Hourly data from START until now, in chunks."""
+def download(url, variables, now, since=START):
+    """Hourly data from `since` until now, in chunks."""
     frames = []
-    start = pd.Timestamp(START)
+    start = pd.Timestamp(since)
     while start <= now:
         end = min(start + pd.Timedelta(days=CHUNK_DAYS - 1), now.normalize())
         print(f"  {start:%d %b %Y} to {end:%d %b %Y}")

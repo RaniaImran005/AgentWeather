@@ -1,0 +1,35 @@
+name: Daily model training
+
+on:
+  schedule:
+    - cron: "30 20 * * *"   # 01:30 in Karachi
+  workflow_dispatch:       # "Run workflow" button
+
+concurrency:
+  group: daily-training
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+      AQICN_API_TOKEN: ${{ secrets.AQICN_API_TOKEN }}
+      HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+      HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m scripts.run_training
+      - uses: actions/upload-artifact@v4
+        with:
+          name: training-reports
+          path: reports/
