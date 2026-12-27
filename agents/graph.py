@@ -104,10 +104,11 @@ def report_node(state: AgentState):
 
 def drift_node(state: AgentState):
     try:
-        report = run_drift_agent()
+        report = run_drift_agent(state["previous"].get("last_retrain"))
     except Exception as error:
         return {"errors": failed(state, "DriftAgent", error)}
-    log_agent_event("DriftAgent", f"Drifted features: {report['drifted_features']}")
+    log_agent_event("DriftAgent", f"Data drift: {report['drifted_features']}, "
+                    f"model drift: {report['drifted_models']}, action: {report['action']}")
     return {"drift_report": report}
 
 
@@ -125,6 +126,8 @@ def save_state_node(state: AgentState):
         "report": state.get("report", previous.get("report")),
         "report_date": state.get("report_date", previous.get("report_date")),
         "drifted_features": None if drift is None else drift["drifted_features"],
+        "drifted_models": None if drift is None else drift["drifted_models"],
+        "last_retrain": previous.get("last_retrain") if drift is None else drift["last_retrain"],
         "aqi": state.get("aqi_value"),
         "errors": state.get("errors", []),
     }

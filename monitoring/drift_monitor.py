@@ -1,229 +1,105 @@
+"""Data drift and model drift checks for the eight forecast metrics and pressure.
 
-import pandas as pd
+Data drift: the mean of the last 7 days is compared with 7-day means from the same
+time of year in earlier data. Score = distance in standard deviations. (Comparing
+individual hours, as before, flagged almost everything, because neighbouring hours
+are not independent.)
+
+Model drift: RMSE of recent forecasts in the Forecast Ledger divided by the model's
+usual validation RMSE from the Model Registry.
+"""
 import numpy as np
-from pathlib import Path
-from scipy.stats import ks_2samp
+import pandas as pd
 
-from agents.forecast_agent import fetch_weather_history
+from models.evaluate import score
 
-BASE_DIR = Path(__file__).resolve().parents[1]
-REFERENCE_FILE = BASE_DIR / "data" / "processed" / "training_dataset.csv"
+METRICS = ["temperature", "humidity", "precipitation", "rain_probability",
+           "uv_index", "wind_speed", "wind_direction", "aqi"]
+DATA_METRICS = METRICS + ["pressure"]
 
-SIGNIFICANCE_LEVEL = 0.05
-MINIMUM_SAMPLES = 20
-RANDOM_STATE = 42
-
-MONITORED_FEATURES = [
-    "temperature",
-    "humidity",
-    "dew_point",
-    "feels_like",
-    "precipitation",
-    "pressure",
-    "cloud_cover",
-    "wind_speed",
-    "wind_direction_sin",
-    "wind_direction_cos",
-    "shortwave_radiation",
-    "uv_index"
-]
+DATA_THRESHOLD = 2.5        # standard deviations
+MODEL_THRESHOLD = 1.5       # recent RMSE / validation RMSE
+RECENT_DAYS = 7
+SEASON_DAYS = 15            # reference: this many days either side, any year
+MIN_REFERENCE_WEEKS = 4
+ERROR_HOURS = 48
+MIN_ERROR_HOURS = 24
 
 
-def load_reference_data():
-    if not REFERENCE_FILE.exists():
-        raise FileNotFoundError(
-            f"Reference dataset not found: {REFERENCE_FILE}"
-        )
-
-    reference = pd.read_csv(REFERENCE_FILE)
-    reference["timestamp"] = pd.to_datetime(reference["timestamp"])
-
-    missing = [
-        feature for feature in MONITORED_FEATURES
-        if feature not in reference.columns
-    ]
-
-    if missing:
-        raise ValueError(
-            f"Missing reference features: {missing}"
-        )
-
-    return reference
+def naive_times(values):
+    times = pd.to_datetime(values)
+    if times.dt.tz is not None:
+        times = times.dt.tz_convert("UTC").dt.tz_localize(None)
+    return times
 
 
-def load_recent_data():
-    print("Fetching recent live weather data from Open-Meteo...")
-
-    recent = fetch_weather_history()
-
-    if not isinstance(recent, pd.DataFrame):
-        raise TypeError("Live weather data must be a pandas DataFrame.")
-
-    if recent.empty:
-        raise ValueError("No recent weather records were returned.")
-
-    recent = recent.copy()
-    recent["timestamp"] = pd.to_datetime(recent["timestamp"])
-
-    if "wind_direction" not in recent.columns:
-        raise ValueError("Live data is missing wind_direction.")
-
-    wind_radians = np.deg2rad(recent["wind_direction"])
-
-    recent["wind_direction_sin"] = np.sin(wind_radians)
-    recent["wind_direction_cos"] = np.cos(wind_radians)
-
-    missing = [
-        feature for feature in MONITORED_FEATURES
-        if feature not in recent.columns
-    ]
-
-    if missing:
-        raise ValueError(
-            f"Missing live weather features: {missing}"
-        )
-
-    return recent
-
-def prepare_reference_sample(reference, recent):
-    latest_month = recent["timestamp"].max().month
-
-    seasonal_reference = reference[
-        reference["timestamp"].dt.month == latest_month
-    ].copy()
-
-    if len(seasonal_reference) < MINIMUM_SAMPLES:
-        raise ValueError(
-            "Not enough historical observations for the matching month."
-        )
-
-    sample_size = min(len(seasonal_reference), len(recent))
-
-    reference_sample = seasonal_reference.sample(
-        n=sample_size,
-        random_state=RANDOM_STATE
-    )
-
-    recent_sample = recent.sample(
-        n=sample_size,
-        random_state=RANDOM_STATE
-    )
-
-    return reference_sample, recent_sample
+def split_recent_and_reference(observations):
+    data = observations.sort_values("timestamp")
+    latest = data["timestamp"].max()
+    recent = data[data["timestamp"] > latest - pd.Timedelta(days=RECENT_DAYS)]
+    older = data[data["timestamp"] <= latest - pd.Timedelta(days=30)]
+    apart = (older["timestamp"].dt.dayofyear - latest.dayofyear).abs()
+    return recent, older[np.minimum(apart, 365 - apart) <= SEASON_DAYS]
 
 
-def detect_feature_drift(reference, recent):
+def shift_score(recent, reference, times, overall_std):
+    """How unusual the recent mean is among the weekly means of the reference."""
+    week = (times - pd.Timestamp("2000-01-01")).dt.days // 7
+    weekly = reference.groupby(week).agg(["mean", "count"])
+    means = weekly.loc[weekly["count"] >= 120, "mean"]
+    if len(means) < MIN_REFERENCE_WEEKS or recent.count() < 72:
+        return None
+    # the floor stops a season with no variation (dry months) from flagging a drizzle
+    spread = max(means.std(), 0.1 * overall_std, 1e-6)
+    return abs(recent.mean() - means.mean()) / spread
+
+
+def data_drift(observations):
+    """One result per metric: {metric, type, score, threshold, drifted}."""
+    recent, reference = split_recent_and_reference(observations)
     results = []
-    number_of_tests = len(MONITORED_FEATURES)
-    corrected_significance = SIGNIFICANCE_LEVEL / number_of_tests
-
-    for feature in MONITORED_FEATURES:
-        reference_values = pd.to_numeric(
-            reference[feature],
-            errors="coerce"
-        ).dropna()
-
-        recent_values = pd.to_numeric(
-            recent[feature],
-            errors="coerce"
-        ).dropna()
-
-        if (
-            len(reference_values) < MINIMUM_SAMPLES
-            or len(recent_values) < MINIMUM_SAMPLES
-        ):
-            results.append({
-                "feature": feature,
-                "reference_samples": len(reference_values),
-                "recent_samples": len(recent_values),
-                "ks_statistic": None,
-                "p_value": None,
-                "drift_detected": None,
-                "status": "INSUFFICIENT_DATA"
-            })
+    for metric in DATA_METRICS:
+        if metric not in observations.columns:
             continue
-
-        statistic, p_value = ks_2samp(
-            reference_values,
-            recent_values
-        )
-
-        drift_detected = p_value < corrected_significance
-
-        results.append({
-            "feature": feature,
-            "reference_samples": len(reference_values),
-            "recent_samples": len(recent_values),
-            "ks_statistic": round(float(statistic), 4),
-            "p_value": round(float(p_value), 6),
-            "drift_detected": bool(drift_detected),
-            "status": "DRIFT" if drift_detected else "STABLE"
-        })
-
-    return pd.DataFrame(results)
+        if metric == "wind_direction":          # an angle: compare its two components
+            parts = [(f(np.radians(recent[metric])), f(np.radians(reference[metric])), 0.7)
+                     for f in (np.sin, np.cos)]
+        else:
+            parts = [(recent[metric], reference[metric], observations[metric].std())]
+        scores = [shift_score(now, before, reference["timestamp"], std) for now, before, std in parts]
+        if any(s is None for s in scores):
+            continue
+        results.append(result(metric, "data", max(scores), DATA_THRESHOLD))
+    return results
 
 
-def generate_drift_report(recent):
-    reference = load_reference_data()
+def model_drift(ledger, observations, usual_rmse):
+    """Compare forecasts made before each hour with what was then observed."""
+    if ledger.empty:
+        return []
+    ledger = ledger.copy()
+    ledger["forecast_time"] = naive_times(ledger["forecast_time"])
+    ledger = ledger[ledger["timestamp"] < ledger["forecast_time"]]
+    ledger = ledger.sort_values("timestamp").drop_duplicates(["forecast_time", "metric"], keep="last")
 
-    reference_sample, recent_sample = prepare_reference_sample(
-        reference,
-        recent
-    )
-
-    results = detect_feature_drift(
-        reference_sample,
-        recent_sample
-    )
-
-    valid_results = results[
-        results["drift_detected"].notna()
-    ]
-
-    drift_count = int(
-        valid_results["drift_detected"].sum()
-    )
-
-    insufficient_count = int(
-        (results["status"] == "INSUFFICIENT_DATA").sum()
-    )
-
-    return {
-        "total_features": len(MONITORED_FEATURES),
-        "features_tested": len(valid_results),
-        "drifted_features": drift_count,
-        "stable_features": len(valid_results) - drift_count,
-        "insufficient_features": insufficient_count,
-        "retraining_recommended": drift_count > 0,
-        "results": results
-    }
+    since = observations["timestamp"].max() - pd.Timedelta(hours=ERROR_HOURS)
+    actuals = observations[observations["timestamp"] > since]
+    results = []
+    for metric in METRICS:
+        usual = usual_rmse.get(metric)
+        if not usual or metric not in actuals.columns:
+            continue
+        pairs = ledger[ledger["metric"] == metric].merge(
+            actuals[["timestamp", metric]].rename(columns={"timestamp": "forecast_time"}),
+            on="forecast_time").dropna(subset=["forecast", metric])
+        if len(pairs) < MIN_ERROR_HOURS:
+            continue
+        with np.errstate(divide="ignore", invalid="ignore"):   # R2 of a constant (no rain)
+            error = score(pairs[metric], pairs["forecast"], circular=metric == "wind_direction")["rmse"]
+        results.append(result(metric, "model", error / usual, MODEL_THRESHOLD))
+    return results
 
 
-if __name__ == "__main__":
-    print("Loading historical reference dataset...")
-
-    reference = load_reference_data()
-
-    recent = load_recent_data()
-
-    print("Matching historical observations by calendar month...")
-
-    report = generate_drift_report(recent)
-
-    print("\n" + "=" * 79)
-    print("AGENTWEATHER - LIVE FEATURE DRIFT REPORT")
-    print("=" * 79)
-
-    print(report["results"].to_string(index=False))
-
-    print("\n" + "-" * 75)
-    print(f"Total features: {report['total_features']}")
-    print(f"Features tested: {report['features_tested']}")
-    print(f"Drifted features: {report['drifted_features']}")
-    print(f"Stable features: {report['stable_features']}")
-    print(f"Insufficient data: {report['insufficient_features']}")
-    print(
-        "Retraining recommended:",
-        report["retraining_recommended"]
-    )
-    print("-" * 75)
+def result(metric, kind, value, threshold):
+    return {"metric": metric, "type": kind, "score": round(float(value), 3),
+            "threshold": float(threshold), "drifted": bool(value > threshold)}
