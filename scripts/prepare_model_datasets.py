@@ -1,4 +1,3 @@
-
 from pathlib import Path
 
 import pandas as pd
@@ -15,7 +14,8 @@ TARGETS = [
     "rain_probability",
     "uv_index",
     "wind_speed",
-    "wind_direction"
+    "wind_direction",
+    "aqi"
 ]
 
 TARGET_COLUMNS = [
@@ -87,7 +87,7 @@ def main():
     for target in TARGETS:
         prepare_dataset(target)
 
-    print("\nAll seven model datasets prepared successfully.")
+    print("\nAll eight model datasets prepared successfully.")
 
 
 if __name__ == "__main__":

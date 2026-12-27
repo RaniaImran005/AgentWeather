@@ -1,10 +1,12 @@
-
 import numpy as np
 import pandas as pd
 import requests
 import joblib
 
 from pathlib import Path
+
+from features.preprocessing import add_derived_features, add_forecast_inputs
+from scripts.backfill_air_quality import clean, fetch_chunk
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -59,13 +61,13 @@ MODEL_FILES = {
 }
 
 
-def fetch_weather_history():
+def fetch_weather_history(forecast_hours=1):
     params = {
         "latitude": LATITUDE,
         "longitude": LONGITUDE,
         "hourly": ",".join(HOURLY_VARIABLES),
         "past_hours": 47,
-        "forecast_hours": 1,
+        "forecast_hours": forecast_hours,
         "timezone": "Asia/Karachi",
         "wind_speed_unit": "ms",
         "precipitation_unit": "mm",
@@ -78,8 +80,9 @@ def fetch_weather_history():
     hourly_data = response.json()["hourly"]
     df = pd.DataFrame(hourly_data)
 
-    if len(df) != 48:
-        raise ValueError(f"Expected 48 hourly records, received {len(df)}")
+    expected = 47 + forecast_hours
+    if len(df) != expected:
+        raise ValueError(f"Expected {expected} hourly records, received {len(df)}")
 
     if df.isnull().any().any():
         raise ValueError("Weather API returned missing values")
@@ -145,6 +148,15 @@ def create_rolling_features(df):
     return df
 
 
+def add_recent_air_quality(df):
+    now = df["timestamp"].iloc[-1]
+    air = clean(fetch_chunk(now - pd.Timedelta(days=3), now), now)
+    merged = df.merge(air, on="timestamp", how="left")
+    columns = [c for c in air.columns if c != "timestamp"]
+    merged[columns] = merged[columns].ffill(limit=6)
+    return merged
+
+
 def load_models():
     models = {}
 
@@ -162,19 +174,26 @@ def load_models():
 def generate_forecast():
     print("Fetching latest Karachi weather history...")
 
-    df = fetch_weather_history()
+    # 47 past hours + the current hour, then the next 24 forecast hours
+    full = fetch_weather_history(forecast_hours=25)
+    df = full.iloc[:48].copy()
+
+    models = load_models()
+    feature_columns = list(models["temperature"].feature_names_in_)
+
+    # Only models trained with air quality need the live readings
+    if any(c.startswith(("aqi", "pm2_5")) for c in feature_columns):
+        df = add_recent_air_quality(df)
 
     print("Creating time features...")
     df = create_time_features(df)
 
     print("Creating rolling features...")
     df = create_rolling_features(df)
+    df = add_derived_features(df)
 
-    models = load_models()
-
-    reference_features = models["temperature"].feature_names_in_
-
-    feature_columns = list(reference_features)
+    if any(c.startswith("fc_") for c in feature_columns):
+        df = add_forecast_inputs(df, full)
 
     for target, model in models.items():
         if target == "wind_direction":

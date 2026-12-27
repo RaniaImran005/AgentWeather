@@ -25,11 +25,11 @@ SOURCE_COLUMNS = {
 POLLUTANTS = list(SOURCE_COLUMNS.values())
 
 
-def request_json(params):
+def request_json(params, url=API_URL):
     """Retry slow or failed requests."""
     for attempt in range(1, ATTEMPTS + 1):
         try:
-            response = requests.get(API_URL, params=params, timeout=(20, 120))
+            response = requests.get(url, params=params, timeout=(20, 120))
             if response.ok:
                 return response.json()
             problem = f"HTTP {response.status_code}"

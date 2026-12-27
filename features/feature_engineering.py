@@ -1,8 +1,12 @@
-
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from features.preprocessing import (
+    AIR_COLUMNS, DAY_AHEAD_FILE, WEATHER_COLUMNS, add_derived_features,
+    add_forecast_inputs, fill_short_gaps, merge_air_quality
+)
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -17,7 +21,8 @@ TARGET_COLUMNS = [
     "rain_probability",
     "uv_index",
     "wind_speed",
-    "wind_direction"
+    "wind_direction",
+    "aqi"
 ]
 
 ROLLING_COLUMNS = [
@@ -41,6 +46,8 @@ def load_historical_data():
 
     if df["timestamp"].duplicated().any():
         raise ValueError("Duplicate timestamps found.")
+
+    df = fill_short_gaps(merge_air_quality(df))
 
     time_gaps = df["timestamp"].diff().dropna()
 
@@ -118,17 +125,24 @@ def build_features():
 
     df = create_time_features(df)
     df = create_rolling_features(df)
+    df = add_derived_features(df)
+
+    if not DAY_AHEAD_FILE.exists():
+        raise FileNotFoundError("Run scripts.backfill_matched_weather first.")
+    df = add_forecast_inputs(df, pd.read_csv(DAY_AHEAD_FILE))
     df = create_future_targets(df)
 
-    rolling_feature_columns = [
-        f"{column}_rolling_{stat}_{window}h"
-        for column in ROLLING_COLUMNS
-        for window in ROLLING_WINDOWS
-        for stat in ["mean", "std"]
+    derived_columns = [
+        column for column in df.columns
+        if "_change_" in column or "_rolling_" in column or column.startswith("fc_")
+    ]
+    required_features = derived_columns + [
+        column for column in WEATHER_COLUMNS + AIR_COLUMNS
+        if column in df.columns
     ]
 
     df = df.dropna(
-        subset=rolling_feature_columns
+        subset=required_features
     ).reset_index(drop=True)
 
     df["city"] = "Karachi"
