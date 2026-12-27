@@ -7,6 +7,7 @@ from pathlib import Path
 
 from features.preprocessing import add_derived_features, add_forecast_inputs
 from scripts.backfill_air_quality import clean, fetch_chunk
+from models.wrappers import as_wrapper
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -57,7 +58,8 @@ MODEL_FILES = {
     "rain_probability": "rain_probability_best.joblib",
     "uv_index": "uv_index_best.joblib",
     "wind_speed": "wind_speed_best.joblib",
-    "wind_direction": "wind_direction_best.joblib"
+    "wind_direction": "wind_direction_best.joblib",
+    "aqi": "aqi_best.joblib"
 }
 
 
@@ -164,9 +166,11 @@ def load_models():
         model_path = MODEL_DIR / filename
 
         if not model_path.exists():
+            if target == "aqi":          # created by the first run of models.train
+                continue
             raise FileNotFoundError(f"Missing model: {model_path}")
 
-        models[target] = joblib.load(model_path)
+        models[target] = as_wrapper(joblib.load(model_path))
 
     return models
 
@@ -179,11 +183,7 @@ def generate_forecast():
     df = full.iloc[:48].copy()
 
     models = load_models()
-    feature_columns = list(models["temperature"].feature_names_in_)
-
-    # Only models trained with air quality need the live readings
-    if any(c.startswith(("aqi", "pm2_5")) for c in feature_columns):
-        df = add_recent_air_quality(df)
+    df = add_recent_air_quality(df)
 
     print("Creating time features...")
     df = create_time_features(df)
@@ -191,47 +191,24 @@ def generate_forecast():
     print("Creating rolling features...")
     df = create_rolling_features(df)
     df = add_derived_features(df)
-
-    if any(c.startswith("fc_") for c in feature_columns):
-        df = add_forecast_inputs(df, full)
-
-    for target, model in models.items():
-        if target == "wind_direction":
-            model_features = model["sin_model"].feature_names_in_
-        else:
-            model_features = model.feature_names_in_
-
-        if list(model_features) != feature_columns:
-            raise ValueError(
-                f"Feature mismatch detected for {target}"
-            )
-
-    input_data = df[feature_columns].iloc[-24:].copy()
-
-    if input_data.isnull().any().any():
-        raise ValueError("Model input contains missing values")
+    df = add_forecast_inputs(df, full)
+    df["rain_probability"] = df["precipitation_probability"]
 
     print("Generating predictions...")
 
     predictions = {}
 
     for target, model in models.items():
-        if target == "wind_direction":
-            sin_prediction = model["sin_model"].predict(input_data)
-            cos_prediction = model["cos_model"].predict(input_data)
-
-            direction = np.degrees(
-                np.arctan2(sin_prediction, cos_prediction)
-            ) % 360
-
-            predictions[target] = direction
-
-        else:
-            predictions[target] = model.predict(input_data)
+        # one value per history row; the last 24 rows cover the next 24 hours
+        values = model.predict(df)[-24:]
+        if np.isnan(values).any():
+            raise ValueError(f"Model input contains missing values for {target}")
+        predictions[target] = values
 
     forecast = pd.DataFrame(predictions)
 
-    forecast["temperature"] = forecast["temperature"]
+    if "aqi" in forecast.columns:
+        forecast["aqi"] = forecast["aqi"].clip(0, 500)
     forecast["humidity"] = forecast["humidity"].clip(0, 100)
     forecast["precipitation"] = forecast["precipitation"].clip(lower=0)
     forecast["rain_probability"] = forecast["rain_probability"].clip(0, 100)

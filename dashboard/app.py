@@ -95,6 +95,17 @@ section[data-testid="stSidebar"] .stButton button[kind="primary"] {background:#f
 .stApp [data-testid="stMain"] .stButton button[kind="primary"] {background:#C93F7E;border-color:#C93F7E;color:#fff;}
 [data-testid="stSelectbox"] [data-baseweb="select"]>div {border-radius:16px;}
 @media(max-width:800px){.block-container{padding:3.5rem 1rem 2rem}}
+/* Short laptop screens: tighten the sidebar so Saiki stays fully visible */
+@media(max-height:800px){
+ section[data-testid="stSidebar"] [data-testid="stSidebarHeader"] {height:2rem;min-height:0;padding-top:.3rem;padding-bottom:0;margin-bottom:0;}
+ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.3rem;}
+ section[data-testid="stSidebar"] .stButton button {min-height:36px;padding:4px 16px;}
+ .brand {font-size:21px;margin-bottom:20px;}
+ .saiki {margin-top:4px;}
+ .bubble {padding:8px 10px;font-size:12px;line-height:1.35;}
+ .saiki img {width:105px;margin-top:10px;}
+ .saiki span {font-size:14px;}
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -258,8 +269,7 @@ def hour_strip(current, forecast):
         day = "Now" if position == 0 else when.strftime("%a")
         icon = weather_icon(when.hour, safe_number(row.get("rain_probability"), 0))
         cards += (f'<div class="hour{" now" if position == 0 else ""}"><div>{label}</div><small>{day}</small>'
-                  f'<img src="{icon}" alt=""><strong>{fmt(row.get("temperature"), "°")}</strong>'
-                  f'<small>Humidity {fmt(row.get("humidity"), "%")}</small></div>')
+                  f'<img src="{icon}" alt=""><strong>{fmt(row.get("temperature"), "°")}</strong></div>')
     html_block(f'<div class="hours" tabindex="0" aria-label="Hourly weather">{cards}</div>')
 
 
@@ -387,6 +397,8 @@ def forecast_page(forecast):
                "Rain chance": ("rain_probability", "%", BLUE), "Precipitation": ("precipitation", "mm", "#3FA9D6"),
                "UV index": ("uv_index", "", "#E99A2E"), "Wind speed": ("wind_speed", "m/s", "#2FAE98"),
                "Wind direction": ("wind_direction", "°", "#9B7BE8")}
+    if "aqi" in forecast.columns:
+        options["Air quality (AQI)"] = ("aqi", "", "#B9728F")
     with st.container(key="card_explore"):
         selected = st.selectbox("What do you want to see?", list(options))
         column, unit, color = options[selected]
