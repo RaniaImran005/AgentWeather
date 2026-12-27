@@ -98,7 +98,7 @@ def ask_llm(prompt):
         try:
             client = Groq(api_key=api_key, timeout=30, max_retries=0)
             response = client.chat.completions.create(
-                model=model, temperature=0.2, max_tokens=1200,
+                model=model, temperature=0.2, max_tokens=900,
                 messages=[{"role": "system", "content": SYSTEM_PROMPT},
                           {"role": "user", "content": prompt}])
             text = (response.choices[0].message.content or "").strip()
