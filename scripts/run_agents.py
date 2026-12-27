@@ -1,58 +1,35 @@
+"""Run the agent graph once. The hourly workflow does this after the pipeline.
 
+Run from the project root:  python -m scripts.run_agents
+"""
 from agents.graph import agent_graph
-from monitoring.agent_logger import log_agent_event
+from features.hopsworks_store import download_models, read_training_data
+from models.train import TARGETS
+from monitoring.drift_monitor import REFERENCE_FILE
+
+
+def prepare_files():
+    """A fresh computer (GitHub Actions) has no models or training data yet."""
+    print("Downloaded models:", download_models(TARGETS))
+    if not REFERENCE_FILE.exists():
+        REFERENCE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        read_training_data().to_csv(REFERENCE_FILE, index=False)
 
 
 def main():
-    print("\n" + "=" * 79)
-    print("AGENTWEATHER - MULTI-AGENT WORKFLOW")
-    print("=" * 79)
+    prepare_files()
+    result = agent_graph.invoke({})
 
-    log_agent_event("Workflow", "Starting complete AgentWeather workflow.")
-
-    try:
-        result = agent_graph.invoke({})
-
-        forecast = result["forecast"]
-        alerts = result["alerts"]
-        report = result["report"]
-        drift = result["drift_report"]
-
-        print("\n" + "=" * 79)
-        print("24-HOUR FORECAST")
-        print("=" * 79)
-        print(forecast.to_string(index=False))
-
-        print("\n" + "=" * 79)
-        print("WEATHER ALERTS")
-        print("=" * 79)
-        print(alerts)
-
-        print("\n" + "=" * 79)
-        print("WEATHER REPORT")
-        print("=" * 79)
-        print(report)
-
-        print("\n" + "=" * 79)
-        print("FEATURE DRIFT SUMMARY")
-        print("=" * 79)
-        print(drift["results"].to_string(index=False))
-        print(f"\nDrifted features: {drift['drifted_features']}")
-        print(f"Stable features: {drift['stable_features']}")
-
-        log_agent_event("Workflow", "Complete workflow executed successfully.")
-
-        print("\n" + "=" * 79)
-        print("AGENTWEATHER WORKFLOW COMPLETED SUCCESSFULLY")
-        print("=" * 79)
-
-    except Exception as error:
-        log_agent_event(
-            "Workflow",
-            f"Workflow failed: {error}",
-            level="error"
-        )
-        raise
+    print("\n24-HOUR FORECAST\n" + result["forecast"].to_string(index=False))
+    print(f"\nAlerts: {len(result['alerts'])} ({len(result['new_alerts'])} new)")
+    for alert in result["new_alerts"][:10]:
+        print(f"  [{alert['severity']}] {alert['message']}")
+    print("\n" + (result.get("report") or "No new report this run."))
+    if result.get("errors"):
+        print("\nProblems:")
+        print("\n".join(result["errors"]))
+        # the run finished, but mark it red on GitHub so it gets noticed
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -70,6 +70,36 @@ def insert_rows(project, frame, group):
     return len(df)
 
 
+def log_group(store, group, keys):
+    name, description = group
+    return store.get_or_create_feature_group(
+        name=name, version=1, description=description + " Times are Asia/Karachi.",
+        primary_key=keys, event_time="timestamp",
+        online_enabled=False, time_travel_format="HUDI")
+
+
+def append_log(project, frame, group, keys):
+    """Add log rows. A time that is already logged is skipped, never updated."""
+    feature_group = log_group(project.get_feature_store(), group, keys)
+    df = only_new(feature_group, frame)
+    if df.empty:
+        return 0
+    feature_group.insert(df, write_options={"wait_for_job": True, "skip_offsets": True})
+    return len(df)
+
+
+def read_log(project, group, keys):
+    """All rows of a log, oldest first. Empty if nothing has been logged yet."""
+    feature_group = log_group(project.get_feature_store(), group, keys)
+    if feature_group.id is None:
+        return pd.DataFrame()
+    df = feature_group.read()
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    if df["timestamp"].dt.tz is not None:
+        df["timestamp"] = df["timestamp"].dt.tz_convert("UTC").dt.tz_localize(None)
+    return df.sort_values("timestamp").reset_index(drop=True)
+
+
 def upload_history():
     """Upload the backfilled features and raw observations."""
     features = pd.read_csv(TRAINING_FILE)
