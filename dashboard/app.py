@@ -446,8 +446,8 @@ def alerts_page(data):
 
 def model_page():
     with st.container(key="card_drift"):
-        html_block('<p class="title">Feature drift check</p><p class="note">Compares recent weather data with what the '
-                   'model learned from. Drift is a warning sign, not proof that accuracy has dropped.</p>')
+        html_block('<p class="title">Drift check</p><p class="note">Data drift compares the last 7 days with the same season in '
+                   'earlier data. Model drift compares recent forecast errors with each model\'s usual error.</p>')
         if st.button("Run drift check", type="primary"):
             with st.spinner("Checking recent weather features..."):
                 try:
@@ -461,16 +461,16 @@ def model_page():
         drift = st.session_state.get("drift_result")
         if not drift:
             return
-        result = drift.get("results")
-        tested = drift.get("features_tested", 0 if result is None else len(result))
-        html_block(f'<div class="tiles"><div class="tile blue">Tested<b>{tested}</b></div>'
-                   f'<div class="tile pink">Drifted<b>{drift.get("drifted_features", 0)}</b></div>'
-                   f'<div class="tile mint">Stable<b>{drift.get("stable_features", 0)}</b></div></div>')
-        if drift.get("retraining_recommendation"):
-            st.warning("Drift was detected. Check model performance before deciding whether to retrain.")
+        result = drift.get("results") or []
+        drifted = sum(row["drifted"] for row in result)
+        html_block(f'<div class="tiles"><div class="tile blue">Checks<b>{len(result)}</b></div>'
+                   f'<div class="tile pink">Drifted<b>{drifted}</b></div>'
+                   f'<div class="tile mint">Stable<b>{len(result) - drifted}</b></div></div>')
+        if drift.get("retraining_recommended"):
+            st.warning(f"Retraining is needed. Action: {drift.get('action')}.")
         else:
             st.success("No retraining recommended by this check.")
-        if result is not None:
+        if result:
             st.dataframe(pd.DataFrame(result), width="stretch", hide_index=True)
 
 
