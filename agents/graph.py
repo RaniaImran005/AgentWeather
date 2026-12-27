@@ -38,7 +38,7 @@ def failed(state, agent, error):
 
 
 def alert_key(alert):
-    return f"{alert['hazard']}|{alert['severity']}"
+    return f"{alert['audience']}|{alert['hazard']}|{alert['severity']}"
 
 
 def load_state_node(state: AgentState):

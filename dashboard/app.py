@@ -15,7 +15,7 @@ import streamlit as st
 
 from features.ingestion import fetch_openweather, fetch_aqicn
 from agents.forecast_agent import generate_forecast
-from agents.alert_agent import run_alert_agent
+from agents.alert_agent import AUDIENCES, run_alert_agent
 from agents.report_agent import generate_weather_report
 from agents.drift_agent import run_drift_agent
 
@@ -422,17 +422,19 @@ def alerts_page(data):
         html_block('<p class="title">Weather alerts</p>')
         if not data["alerts_ok"]:
             st.warning("Alerts could not be checked. Refresh to try again.")
-        elif not data["alerts"]:
-            html_block('<div class="alert mint"><b>No alert thresholds were triggered.</b><br>'
-                       'This does not guarantee risk-free conditions.</div>')
-        order = {"HIGH": 0, "MODERATE": 1}
-        for alert in sorted(data["alerts"], key=lambda a: order.get(str(a.get("severity", "")).upper(), 2)):
-            severity = str(alert.get("severity", "INFO")).upper()
-            css, icon = {"HIGH": ("pink", "🚨"), "MODERATE": ("butter", "⚠️")}.get(severity, ("blue", "ℹ️"))
-            hazard = str(alert.get("hazard", "Weather notice")).replace("_", " ").title()
-            html_block(f'<div class="alert {css}"><b>{icon} {html.escape(hazard)} ({html.escape(severity.title())})</b><br>'
-                       f'{html.escape(str(alert.get("message", "No details provided.")))}'
-                       f'<div class="note">{html.escape(str(alert.get("timestamp", "")))}</div></div>')
+        else:
+            order = {"HIGH": 0, "MODERATE": 1}
+            for tab, audience in zip(st.tabs(AUDIENCES), AUDIENCES):
+                with tab:
+                    mine = [x for x in data["alerts"] if x.get("audience") == audience]
+                    if not mine:
+                        html_block('<div class="alert mint"><b>No alert thresholds were triggered.</b><br>'
+                                   'This does not guarantee risk-free conditions.</div>')
+                    for alert in sorted(mine, key=lambda x: order.get(x["severity"], 2)):
+                        css, icon = ("pink", "🚨") if alert["severity"] == "HIGH" else ("butter", "⚠️")
+                        hazard = alert["hazard"].replace("_", " ").capitalize()
+                        html_block(f'<div class="alert {css}"><b>{icon} {html.escape(hazard)} '
+                                   f'({alert["severity"].title()})</b><br>{html.escape(alert["message"])}</div>')
         st.caption("Thresholds are set by this project. They are not official meteorological warnings.")
     with st.container(key="card_report"):
         html_block('<p class="title">AI weather briefing</p>')
@@ -488,7 +490,8 @@ message = saiki_message(current, forecast, data["alerts"], data["alerts_ok"])
 with st.sidebar:
     html_block('<div class="brand">🌸 AgentWeather</div>')
     for name, icon in PAGES.items():
-        label = f"{name} ({len(data['alerts'])})" if name == "Alerts" and data["alerts"] else name
+        hazards = len({a.get("hazard") for a in data["alerts"]})
+        label = f"{name} ({hazards})" if name == "Alerts" and hazards else name
         st.button(label, key=f"nav_{name}", icon=icon, width="stretch",
                   type="primary" if st.session_state["page"] == name else "secondary",
                   on_click=st.session_state.update, kwargs={"page": name})

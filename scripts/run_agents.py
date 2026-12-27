@@ -22,8 +22,8 @@ def main():
 
     print("\n24-HOUR FORECAST\n" + result["forecast"].to_string(index=False))
     print(f"\nAlerts: {len(result['alerts'])} ({len(result['new_alerts'])} new)")
-    for alert in result["new_alerts"][:10]:
-        print(f"  [{alert['severity']}] {alert['message']}")
+    for alert in result["new_alerts"]:
+        print(f"  [{alert['severity']}] {alert['audience']}: {alert['message']}")
     print("\n" + (result.get("report") or "No new report this run."))
     if result.get("errors"):
         print("\nProblems:")
