@@ -432,7 +432,7 @@ def alerts_page(data):
                                    'This does not guarantee risk-free conditions.</div>')
                     for alert in sorted(mine, key=lambda x: order.get(x["severity"], 2)):
                         css, icon = ("pink", "🚨") if alert["severity"] == "HIGH" else ("butter", "⚠️")
-                        hazard = alert["hazard"].replace("_", " ").capitalize()
+                        hazard = "UV" if alert["hazard"] == "uv" else alert["hazard"].replace("_", " ").capitalize()
                         html_block(f'<div class="alert {css}"><b>{icon} {html.escape(hazard)} '
                                    f'({alert["severity"].title()})</b><br>{html.escape(alert["message"])}</div>')
         st.caption("Thresholds are set by this project. They are not official meteorological warnings.")

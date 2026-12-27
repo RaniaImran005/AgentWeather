@@ -5,6 +5,7 @@ Run from the project root:  python -m scripts.run_agents
 from agents.graph import agent_graph
 from features.hopsworks_store import download_models, read_training_data
 from models.train import TARGETS
+from monitoring import event_logs
 from monitoring.drift_monitor import REFERENCE_FILE
 
 
@@ -17,8 +18,14 @@ def prepare_files():
 
 
 def main():
-    prepare_files()
-    result = agent_graph.invoke({})
+    try:
+        prepare_files()
+        result = agent_graph.invoke({})
+    except Exception as error:
+        event_logs.record_failure("run_agents", error)
+        raise
+    finally:
+        event_logs.upload()
 
     print("\n24-HOUR FORECAST\n" + result["forecast"].to_string(index=False))
     print(f"\nAlerts: {len(result['alerts'])} ({len(result['new_alerts'])} new)")

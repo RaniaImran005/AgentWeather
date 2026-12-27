@@ -12,10 +12,11 @@ from langgraph.graph import END, START, StateGraph
 from agents.alert_agent import run_alert_agent
 from agents.drift_agent import run_drift_agent
 from agents.forecast_agent import generate_forecast
-from agents.report_agent import generate_weather_report
+from agents.report_agent import FALLBACK_TITLE, generate_weather_report
 from features.ingestion import fetch_aqicn
 from monitoring import forecast_ledger
 from monitoring.agent_logger import log_agent_event
+from monitoring.event_logs import record_failure
 
 
 class AgentState(TypedDict, total=False):
@@ -34,6 +35,7 @@ class AgentState(TypedDict, total=False):
 def failed(state, agent, error):
     message = f"{agent}: {type(error).__name__}: {error}"
     log_agent_event(agent, message, level="error")
+    record_failure(agent, message)
     return state.get("errors", []) + [message]
 
 
@@ -80,10 +82,12 @@ def alert_node(state: AgentState):
 
 
 def report_is_due(state: AgentState):
-    """The report is written once a day, and again when a new alert appears."""
+    """Written once a day, after a new alert, and to replace a fallback report."""
     previous = state["previous"]
     today = state["issued_at"][:10]
-    if not previous.get("report") or previous.get("report_date") != today or state["new_alerts"]:
+    old = previous.get("report") or ""
+    if (not old or old.startswith(FALLBACK_TITLE) or previous.get("report_date") != today
+            or state["new_alerts"]):
         return "report"
     return "drift"
 
