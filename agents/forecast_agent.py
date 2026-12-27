@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import pandas as pd
 import requests
@@ -63,6 +65,22 @@ MODEL_FILES = {
 }
 
 
+def get_with_retries(params, attempts=3, wait=10):
+    """Open-Meteo sometimes times out or returns a server error for a moment."""
+    for attempt in range(1, attempts + 1):
+        try:
+            response = requests.get(API_URL, params=params, timeout=60)
+            response.raise_for_status()
+            return response
+        except requests.RequestException as error:
+            status = getattr(error.response, "status_code", None)
+            permanent = status is not None and status < 500 and status != 429
+            if permanent or attempt == attempts:
+                raise
+            print(f"Open-Meteo attempt {attempt} failed, retrying...")
+            time.sleep(wait * attempt)
+
+
 def fetch_weather_history(forecast_hours=1):
     params = {
         "latitude": LATITUDE,
@@ -76,8 +94,7 @@ def fetch_weather_history(forecast_hours=1):
         "temperature_unit": "celsius"
     }
 
-    response = requests.get(API_URL, params=params, timeout=60)
-    response.raise_for_status()
+    response = get_with_retries(params)
 
     hourly_data = response.json()["hourly"]
     df = pd.DataFrame(hourly_data)
