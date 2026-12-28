@@ -3,6 +3,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 import hopsworks
@@ -55,6 +56,27 @@ def only_new(feature_group, df):
     return df[~df["timestamp"].isin(stored)]
 
 
+def add_rows(feature_group, frame, attempts=3, wait=30):
+    """Insert the hours not stored yet, retrying if the Hopsworks job fails.
+
+    Hudi's metadata writes can fail at random on the server (apache/hudi issue
+    20812). A failed job commits nothing, so trying again is safe.
+    """
+    for attempt in range(1, attempts + 1):
+        df = only_new(feature_group, frame)
+        if df.empty:
+            return 0
+        try:
+            # skip_offsets: do not replay the rows left behind by an earlier failed job
+            feature_group.insert(df, write_options={"wait_for_job": True, "skip_offsets": True})
+            return len(df)
+        except Exception as error:
+            if attempt == attempts:
+                raise
+            print(f"Insert attempt {attempt} failed ({type(error).__name__}), retrying...")
+            time.sleep(wait)
+
+
 def insert_rows(project, frame, group):
     """Add the rows that are not stored yet. Returns how many were added."""
     name, description = group
@@ -62,12 +84,7 @@ def insert_rows(project, frame, group):
         name=name, version=1, description=description + " Times are Asia/Karachi.",
         primary_key=["city", "timestamp"], event_time="timestamp",
         online_enabled=False, time_travel_format="HUDI")
-    df = only_new(feature_group, prepare(frame))
-    if df.empty:
-        return 0
-    # skip_offsets: do not replay the rows left behind by an earlier failed job
-    feature_group.insert(df, write_options={"wait_for_job": True, "skip_offsets": True})
-    return len(df)
+    return add_rows(feature_group, prepare(frame))
 
 
 def log_group(store, group, keys):
@@ -80,12 +97,7 @@ def log_group(store, group, keys):
 
 def append_log(project, frame, group, keys):
     """Add log rows. A time that is already logged is skipped, never updated."""
-    feature_group = log_group(project.get_feature_store(), group, keys)
-    df = only_new(feature_group, frame)
-    if df.empty:
-        return 0
-    feature_group.insert(df, write_options={"wait_for_job": True, "skip_offsets": True})
-    return len(df)
+    return add_rows(log_group(project.get_feature_store(), group, keys), frame)
 
 
 def read_log(project, group, keys):

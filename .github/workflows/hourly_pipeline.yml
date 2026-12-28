@@ -16,7 +16,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
       AQICN_API_TOKEN: ${{ secrets.AQICN_API_TOKEN }}
@@ -33,3 +33,4 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m scripts.run_pipeline
       - run: python -m scripts.run_agents
+        if: ${{ !cancelled() }}      # agents still run if one insert failed

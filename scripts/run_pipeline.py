@@ -65,11 +65,19 @@ def main():
         raise SystemExit("No complete feature rows. Check the sources above for gaps.")
 
     project = connect_to_hopsworks()
-    insert_rows(project, live_reading(now), STATION)
-    new_observations = insert_rows(project, observations, OBSERVATIONS)
-    new_features = insert_rows(project, features, FEATURES)
-    print(f"Added {new_observations} observation rows and {new_features} feature rows. "
-          f"Latest observation: {observations['timestamp'].max()}")
+    added, failures = {}, []
+    for label, rows, group in [("station", live_reading(now), STATION),
+                               ("observation", observations, OBSERVATIONS),
+                               ("feature", features, FEATURES)]:
+        try:                                  # one failed table must not stop the others
+            added[label] = insert_rows(project, rows, group)
+        except Exception as error:
+            record_failure(f"Feature pipeline ({label} rows)", error)
+            failures.append(label)
+
+    print(f"Added rows: {added}. Latest observation: {observations['timestamp'].max()}")
+    if failures:
+        raise SystemExit(f"Could not store these rows: {', '.join(failures)}")
 
 
 if __name__ == "__main__":

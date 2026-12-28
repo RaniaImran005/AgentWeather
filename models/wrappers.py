@@ -65,7 +65,10 @@ class Sarimax:
         frame, original = hourly(history, list(dict.fromkeys(self.exog + [self.column])))
         endog = frame[self.column].shift(-24)        # row t holds the value at t + 24
         exog = frame[self.exog].ffill().bfill()
-        model = SARIMAX(endog, exog=exog, order=(0, 0, 0), seasonal_order=(1, 0, 0, 24), trend="c")
+        # an input can be constant over a short window (no rain for days), which the
+        # start-up check rejects even though the fitted model can still be applied
+        model = SARIMAX(endog, exog=exog, order=(0, 0, 0), seasonal_order=(1, 0, 0, 24), trend="c",
+                        validate_specification=False)
         return model, original
 
     def fit(self, history):

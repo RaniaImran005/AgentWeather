@@ -1,6 +1,7 @@
 from pathlib import Path
 import base64
 import html
+import os
 import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -13,11 +14,22 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+# A deployed app keeps its keys in Streamlit secrets; the project code reads
+# environment variables. On your computer there are no secrets and .env is used.
+try:
+    for name, value in st.secrets.items():
+        if isinstance(value, str):
+            os.environ.setdefault(name, value)
+except FileNotFoundError:
+    pass
+
 from features.ingestion import fetch_openweather, fetch_aqicn
 from agents.forecast_agent import generate_forecast
 from agents.alert_agent import AUDIENCES, run_alert_agent
-from agents.report_agent import generate_weather_report
-from agents.drift_agent import run_drift_agent
+from agents.report_agent import fallback_report
+from dashboard.views import activity_page, drift_page, insights_page, latest_state
+from features.hopsworks_store import MODEL_DIR, download_models
+from models.train import TARGETS
 
 KARACHI = ZoneInfo("Asia/Karachi")
 INK, MUTED, PINK, BLUE = "#46315F", "#7A678F", "#E7619C", "#5B8DEF"
@@ -25,7 +37,7 @@ SPRITE = Path(__file__).resolve().parent / "assets" / "saiki_weather_guy.png"
 REQUIRED = ["timestamp", "temperature", "humidity", "precipitation",
             "rain_probability", "uv_index", "wind_speed", "wind_direction"]
 
-st.set_page_config(page_title="AgentWeather | Karachi", page_icon="🌸",
+st.set_page_config(page_title="AgentWeather | Karachi", page_icon="🌦️",
                    layout="wide", initial_sidebar_state="expanded")
 
 # ---------------------------------------------------------------- styles
@@ -192,6 +204,14 @@ def prepare_forecast(frame):
     return (frame, None) if not frame.empty else (None, "The forecast has no valid timestamps.")
 
 
+@st.cache_resource(show_spinner="Fetching the models...")
+def ensure_models():
+    """A freshly deployed copy has no model files; get them from the registry."""
+    if not all((MODEL_DIR / f"{t}_best.joblib").exists() for t in TARGETS):
+        download_models(TARGETS)
+    return True
+
+
 def refresh_dashboard():
     results = {"current": None, "aqi": None, "aqi_data": None, "forecast": None,
                "alerts": [], "alerts_ok": False, "report": None, "errors": []}
@@ -208,6 +228,7 @@ def refresh_dashboard():
         except Exception as error:
             results["errors"].append(f"Live AQI: {error}")
         try:
+            ensure_models()
             results["forecast"] = generate_forecast()
         except Exception as error:
             results["errors"].append(f"Forecast: {error}")
@@ -219,11 +240,9 @@ def refresh_dashboard():
             except Exception as error:
                 results["errors"].append(f"Alert agent: {error}")
         if results["alerts_ok"]:
-            try:
-                results["report"] = generate_weather_report(
-                    forecast=results["forecast"], alerts=results["alerts"], aqi_value=results["aqi"])
-            except Exception as error:
-                results["errors"].append(f"AI report: {error}")
+            # the Weather Report Agent writes the report; the dashboard only shows it
+            results["report"] = latest_state().get("report") or fallback_report(
+                results["forecast"], results["alerts"], results["aqi"])
     results["updated_at"] = datetime.now(KARACHI).strftime("%d %b, %I:%M %p")
     st.session_state["dashboard_data"] = results
 
@@ -444,39 +463,10 @@ def alerts_page(data):
             st.warning("The briefing is unavailable. Check your Groq connection and API key, then refresh.")
 
 
-def model_page():
-    with st.container(key="card_drift"):
-        html_block('<p class="title">Drift check</p><p class="note">Data drift compares the last 7 days with the same season in '
-                   'earlier data. Model drift compares recent forecast errors with each model\'s usual error.</p>')
-        if st.button("Run drift check", type="primary"):
-            with st.spinner("Checking recent weather features..."):
-                try:
-                    st.session_state["drift_result"] = run_drift_agent()
-                    st.session_state["drift_error"] = None
-                except Exception as error:
-                    st.session_state["drift_result"] = None
-                    st.session_state["drift_error"] = str(error)
-        if st.session_state.get("drift_error"):
-            st.error(f"Drift check failed: {st.session_state['drift_error']}")
-        drift = st.session_state.get("drift_result")
-        if not drift:
-            return
-        result = drift.get("results") or []
-        drifted = sum(row["drifted"] for row in result)
-        html_block(f'<div class="tiles"><div class="tile blue">Checks<b>{len(result)}</b></div>'
-                   f'<div class="tile pink">Drifted<b>{drifted}</b></div>'
-                   f'<div class="tile mint">Stable<b>{len(result) - drifted}</b></div></div>')
-        if drift.get("retraining_recommended"):
-            st.warning(f"Retraining is needed. Action: {drift.get('action')}.")
-        else:
-            st.success("No retraining recommended by this check.")
-        if result:
-            st.dataframe(pd.DataFrame(result), width="stretch", hide_index=True)
-
-
 # ---------------------------------------------------------------- app
 PAGES = {"Home": ":material/home:", "Forecast": ":material/show_chart:",
-         "Alerts": ":material/notifications:", "Model health": ":material/monitor_heart:"}
+         "Alerts": ":material/notifications:", "Insights": ":material/insights:", "Agent activity": ":material/smart_toy:",
+         "Model health": ":material/monitor_heart:"}
 
 if "dashboard_data" not in st.session_state:
     refresh_dashboard()
@@ -507,6 +497,7 @@ with title_col:
                f'Updated {data["updated_at"]}.</p></div>')
 with action_col:
     if st.button("Refresh", icon=":material/refresh:", width="stretch"):
+        st.cache_data.clear()
         refresh_dashboard()
         st.rerun()
 
@@ -523,8 +514,12 @@ elif page == "Forecast" and forecast is not None:
     forecast_page(forecast)
 elif page == "Alerts":
     alerts_page(data)
+elif page == "Insights":
+    insights_page()
+elif page == "Agent activity":
+    activity_page()
 elif page == "Model health":
-    model_page()
+    drift_page()
 
 html_block('<p class="note" style="text-align:center;margin-top:18px">Forecasts are model estimates, not official '
            'meteorological forecasts.<br>AQI: World Air Quality Index (WAQI/AQICN) or OpenWeather.</p>')

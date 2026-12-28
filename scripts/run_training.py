@@ -4,7 +4,7 @@ Run from the project root:  python -m scripts.run_training
 """
 from features.hopsworks_store import download_models, read_training_data
 from models import train
-from scripts import publish_models
+from scripts import explain_models, publish_models
 
 
 def main():
@@ -18,6 +18,7 @@ def main():
 
     train.main()
     publish_models.main()
+    explain_models.main()
 
 
 if __name__ == "__main__":
